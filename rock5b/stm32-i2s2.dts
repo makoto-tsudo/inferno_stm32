@@ -1,0 +1,74 @@
+/*
+ * ROCK 5B: I2S2 on the 40-pin header as clock slave of the STM32.
+ *
+ * Two PCM devices, because the stub codecs of Linux do one direction each:
+ *   device 0  playback  ROCK -> STM32 -> Dante   (pin 40)
+ *   device 1  capture   Dante -> STM32 -> ROCK   (pin 38)
+ */
+/dts-v1/;
+/plugin/;
+
+/ {
+	metadata {
+		title = "I2S link to STM32 (inferno-stm32) on I2S2";
+		compatible = "radxa,rock-5b";
+		category = "audio";
+		exclusive = "GPIO3_B2", "GPIO3_B3", "GPIO3_B5", "GPIO3_B6";
+		description = "I2S2_M1 as clock slave: SCLK 12, LRCK 35, SDI 38, SDO 40";
+	};
+};
+
+&i2s2_2ch {
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2s2m1_lrck &i2s2m1_sclk &i2s2m1_sdi &i2s2m1_sdo>;
+	status = "okay";
+};
+
+&{/} {
+	stm32_sink: stm32-sink {
+		compatible = "linux,spdif-dit";
+		#sound-dai-cells = <0>;
+	};
+
+	stm32_source: stm32-source {
+		compatible = "linux,spdif-dir";
+		#sound-dai-cells = <0>;
+	};
+
+	stm32-sound {
+		compatible = "simple-audio-card";
+		simple-audio-card,name = "stm32";
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		simple-audio-card,dai-link@0 {
+			reg = <0>;
+			format = "i2s";
+			bitclock-master = <&stm32_playback>;
+			frame-master = <&stm32_playback>;
+
+			cpu {
+				sound-dai = <&i2s2_2ch>;
+			};
+
+			stm32_playback: codec {
+				sound-dai = <&stm32_sink>;
+			};
+		};
+
+		simple-audio-card,dai-link@1 {
+			reg = <1>;
+			format = "i2s";
+			bitclock-master = <&stm32_capture>;
+			frame-master = <&stm32_capture>;
+
+			cpu {
+				sound-dai = <&i2s2_2ch>;
+			};
+
+			stm32_capture: codec {
+				sound-dai = <&stm32_source>;
+			};
+		};
+	};
+};

@@ -1,0 +1,12 @@
+[package]
+name = "dante-core"
+version = "0.1.0"
+description = "Hardware-independent part of inferno-stm32: Dante-compatible protocol (derived from Inferno)"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+heapless.workspace = true
+libm = "0.2"

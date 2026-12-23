@@ -1,0 +1,66 @@
+[package]
+name = "inferno-stm32"
+version = "0.1.0"
+description = "Unofficial Dante-compatible audio endpoint for STM32H7 (derived from Inferno)"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[workspace]
+members = ["dante-core"]
+
+[workspace.package]
+edition = "2024"
+# required by smoltcp
+rust-version = "1.91"
+license = "GPL-3.0-or-later OR AGPL-3.0-or-later"
+
+# Shared with dante-core, so both use the same versions.
+[workspace.dependencies]
+heapless = { version = "0.9", default-features = false }
+
+[dependencies]
+dante-core = { path = "dante-core" }
+# PTPv1 needs the fork with feature/ptpv1-master.
+statime = { path = "../statime/statime", default-features = false }
+embassy-stm32 = { version = "0.6.0", features = ["defmt", "stm32h753zi", "time-driver-tim2", "unstable-pac"] }
+embassy-executor = { version = "0.10.0", features = ["platform-cortex-m", "executor-thread", "defmt"] }
+# 1 MHz divides the 200 MHz timer clock exactly.
+embassy-time = { version = "0.5.2", features = ["defmt", "defmt-timestamp-uptime", "tick-hz-1_000_000"] }
+embassy-net = { version = "0.9.1", features = ["defmt", "udp", "dhcpv4", "dhcpv4-hostname", "medium-ethernet", "proto-ipv4", "multicast", "auto-icmp-echo-reply"] }
+embassy-net-driver = "0.2.0"
+# Only to raise smoltcp's limit of multicast groups (default 4).
+smoltcp = { version = "0.13.1", default-features = false, features = ["iface-max-multicast-group-count-8"] }
+embassy-sync = { version = "0.8.0", features = ["defmt"] }
+embassy-futures = "0.1.2"
+
+defmt = "1.0.1"
+defmt-rtt = "1.0.0"
+panic-probe = { version = "1.0.0", features = ["print-defmt"] }
+log = { version = "0.4", default-features = false }
+
+cortex-m = { version = "0.7.7", features = ["critical-section-single-core"] }
+cortex-m-rt = "0.7.5"
+critical-section = "1"
+heapless.workspace = true
+static_cell = "2"
+rand = { version = "0.8", default-features = false }
+
+[profile.dev]
+codegen-units = 1
+debug = 2
+debug-assertions = true
+incremental = false
+opt-level = "s"
+overflow-checks = true
+
+[profile.release]
+codegen-units = 1
+debug = 2
+debug-assertions = false
+incremental = false
+lto = "fat"
+opt-level = "s"
+# Network-facing device: stop on integer overflow rather than wrap silently.
+overflow-checks = true

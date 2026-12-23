@@ -1,0 +1,13 @@
+[target.thumbv7em-none-eabihf]
+runner = "probe-rs run --chip STM32H753ZITx"
+
+[build]
+target = "thumbv7em-none-eabihf" # Cortex-M7F
+
+[env]
+DEFMT_LOG = "info"
+
+[alias]
+# Host-side unit tests of the hardware-independent crate (the default build
+# target above is the MCU, which cannot run tests).
+test-core = "test -p dante-core --target x86_64-pc-windows-msvc"
