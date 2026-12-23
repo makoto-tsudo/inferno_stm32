@@ -12,8 +12,8 @@
 
 mod audio;
 mod control;
-mod eth;
 mod flows;
+mod net;
 mod ptp;
 mod storage;
 
@@ -25,10 +25,12 @@ use dante_core::{info as info_mcast, mdns};
 use defmt::{info, unwrap, warn};
 use defmt_rtt as _;
 use embassy_executor::Spawner;
-use embassy_net::{ConfigV4, DhcpConfig, Ipv4Address, Ipv4Cidr, Stack, StackResources, StaticConfigV4};
-use embassy_stm32::eth::Sma;
-use embassy_stm32::gpio::{Level, Output, Speed};
-use embassy_stm32::peripherals::RNG;
+use embassy_net::iface::Iface;
+use embassy_net::iface::dhcpv4::DhcpConfig;
+use embassy_net::wire::{Ipv4Addr, Ipv4Cidr};
+use embassy_stm32::eth::Ethernet;
+use embassy_stm32::gpio::{Flex, Level, Output, Speed};
+use embassy_stm32::peripherals::{ETH, RNG};
 use embassy_stm32::rng::Rng;
 use embassy_stm32::{Config, bind_interrupts, uid};
 use embassy_time::{Duration, Instant, Timer, with_timeout};
@@ -38,14 +40,11 @@ use static_cell::StaticCell;
 /// Fixed address, for example `INFERNO_IP=192.168.1.50/24` when building.
 /// Default: DHCP, or a link-local address if there is no answer.
 const STATIC_IP: Option<&str> = option_env!("INFERNO_IP");
-const DHCP_WAIT: Duration = Duration::from_secs(10);
-
-/// DHCP, 3 servers, info, mDNS, subscriber, one per flow; and one spare.
-/// Running out panics inside smoltcp.
-const SOCKETS: usize = 8 + MAX_RX_FLOWS + MAX_TX_FLOWS;
+/// The stack asks every 10 s, and switches may forward nothing at first.
+const DHCP_WAIT: Duration = Duration::from_secs(35);
 
 bind_interrupts!(struct Irqs {
-    ETH => eth::InterruptHandler;
+    ETH => embassy_stm32::eth::InterruptHandler<ETH>;
     HASH_RNG => embassy_stm32::rng::InterruptHandler<RNG>;
 });
 
@@ -101,25 +100,21 @@ fn parse_cidr(s: &str) -> Option<Ipv4Cidr> {
     Some(Ipv4Cidr::new(ip.parse().ok()?, len))
 }
 
-fn static_config(address: Ipv4Cidr) -> StaticConfigV4 {
-    StaticConfigV4 { address, gateway: None, dns_servers: Default::default() }
-}
-
 #[embassy_executor::task]
-async fn net_task(mut runner: embassy_net::Runner<'static, eth::Ethernet>) -> ! {
+async fn net_task(mut runner: embassy_net::Runner<'static>) -> ! {
     runner.run().await
 }
 
 #[embassy_executor::task]
 async fn led_task(
-    stack: Stack<'static>,
+    iface: Iface<'static>,
     mut net: Output<'static>,
     mut lock: Output<'static>,
     mut late: Output<'static>,
 ) -> ! {
     let mut missed = 0;
     loop {
-        if stack.is_config_up() {
+        if iface.is_config_v4_up() {
             net.set_high();
         } else {
             net.toggle();
@@ -145,30 +140,32 @@ async fn main(spawner: Spawner) -> ! {
         config.rcc.hse = Some(Hse { freq: embassy_stm32::time::Hertz(8_000_000), mode: HseMode::Bypass });
         config.rcc.hsi48 = Some(Default::default()); // RNG clock
         config.rcc.pll1 = Some(Pll {
-            source: PllSource::HSE,
-            prediv: PllPreDiv::DIV1,
-            mul: PllMul::MUL100,      // 800 MHz VCO
-            divp: Some(PllDiv::DIV2), // 400 MHz
-            divq: Some(PllDiv::DIV8),
+            source: PllSource::Hse,
+            prediv: PllPreDiv::Div1,
+            mul: PllMul::Mul100,      // 800 MHz VCO
+            fracn: None,
+            divp: Some(PllDiv::Div2), // 400 MHz
+            divq: Some(PllDiv::Div8),
             divr: None,
         });
         // 49.152 MHz for SAI1 with the fraction set in audio.rs
         // (constants in dante_core::servo).
         config.rcc.pll3 = Some(Pll {
-            source: PllSource::HSE,
-            prediv: PllPreDiv::DIV3,
-            mul: PllMul::MUL184,
-            divp: Some(PllDiv::DIV10),
+            source: PllSource::Hse,
+            prediv: PllPreDiv::Div3,
+            mul: PllMul::Mul184,
+            fracn: None,
+            divp: Some(PllDiv::Div10),
             divq: None,
             divr: None,
         });
-        config.rcc.mux.sai1sel = mux::Saisel::PLL3_P;
-        config.rcc.sys = Sysclk::PLL1_P; // 400 MHz
-        config.rcc.ahb_pre = AHBPrescaler::DIV2; // 200 MHz
-        config.rcc.apb1_pre = APBPrescaler::DIV2; // 100 MHz
-        config.rcc.apb2_pre = APBPrescaler::DIV2;
-        config.rcc.apb3_pre = APBPrescaler::DIV2;
-        config.rcc.apb4_pre = APBPrescaler::DIV2;
+        config.rcc.mux.sai1sel = mux::Saisel::Pll3P;
+        config.rcc.sys = Sysclk::Pll1P; // 400 MHz
+        config.rcc.ahb_pre = AHBPrescaler::Div2; // 200 MHz
+        config.rcc.apb1_pre = APBPrescaler::Div2; // 100 MHz
+        config.rcc.apb2_pre = APBPrescaler::Div2;
+        config.rcc.apb3_pre = APBPrescaler::Div2;
+        config.rcc.apb4_pre = APBPrescaler::Div2;
         config.rcc.voltage_scale = VoltageScale::Scale1;
     }
     let p = embassy_stm32::init(config);
@@ -190,7 +187,7 @@ async fn main(spawner: Spawner) -> ! {
 
     let mut rng = Rng::new(p.RNG, Irqs);
     let mut seed = [0; 8];
-    rng.fill_bytes(&mut seed);
+    rng.blocking_fill_bytes(&mut seed);
 
     let mac = mac_from_uid();
     let mut host = Name::new();
@@ -208,67 +205,74 @@ async fn main(spawner: Spawner) -> ! {
     });
     let store = storage::load(&mut device);
 
-    let ethernet = eth::Ethernet::new(
-        Irqs,
-        // REF_CLK, CRS_DV, RXD0, RXD1, TXD0, TXD1, TX_EN
-        eth::Pins {
-            rmii: [p.PA1.into(), p.PA7.into(), p.PC4.into(), p.PC5.into(), p.PG13.into(), p.PB13.into(), p.PG11.into()],
-        },
-        Sma::new(p.ETH_SMA, p.PA2, p.PC1),
+    let ethernet = unwrap!(Ethernet::new(
+        net::queue(),
+        p.ETH,
+        p.PA1,  // REF_CLK
+        p.PA7,  // CRS_DV
+        p.PC4,  // RXD0
+        p.PC5,  // RXD1
+        p.PG13, // TXD0
+        p.PB13, // TXD1
+        p.PG11, // TX_EN
         mac,
-    );
-    audio::init(audio::Pins { sck: p.PE5.into(), fs: p.PE4.into(), sd_out: p.PE6.into(), sd_in: p.PE3.into() });
+        p.ETH_SMA,
+        p.PA2, // MDIO
+        p.PC1, // MDC
+        Irqs,
+    ));
+    let (clock, stack, iface, runner) = net::start(ethernet, u64::from_le_bytes(seed));
+    ptp::init(&clock);
+    audio::init(audio::Pins { sck: Flex::new(p.PE5), fs: Flex::new(p.PE4), sd_out: Flex::new(p.PE6), sd_in: Flex::new(p.PE3) });
 
     let fixed = STATIC_IP.and_then(parse_cidr);
     if STATIC_IP.is_some() && fixed.is_none() {
         warn!("INFERNO_IP is not of the form 192.168.1.50/24: using DHCP");
     }
-    let mut dhcp = DhcpConfig::default();
-    dhcp.hostname = heapless::String::try_from(host.as_str()).ok();
-    let mut net_config = embassy_net::Config::default();
-    net_config.ipv4 = match fixed {
-        Some(a) => ConfigV4::Static(static_config(a)),
-        None => ConfigV4::Dhcp(dhcp),
-    };
-    static RESOURCES: StaticCell<StackResources<SOCKETS>> = StaticCell::new();
-    let (stack, runner) =
-        embassy_net::new(ethernet, net_config, RESOURCES.init(StackResources::new()), u64::from_le_bytes(seed));
+    match fixed {
+        Some(a) => {
+            unwrap!(iface.add_ip_addr(a.into()));
+        }
+        None => {
+            unwrap!(stack.set_hostname(&host).ok());
+            unwrap!(iface.set_dhcpv4(Some(DhcpConfig::default())).ok());
+        }
+    }
 
     spawner.spawn(unwrap!(net_task(runner)));
-    spawner.spawn(unwrap!(led_task(stack, led_net, led_lock, led_late)));
+    spawner.spawn(unwrap!(led_task(iface, led_net, led_lock, led_late)));
     spawner.spawn(unwrap!(audio::clock_task()));
 
-    stack.wait_link_up().await;
-    if with_timeout(DHCP_WAIT, stack.wait_config_up()).await.is_err() {
+    iface.wait_link_up().await;
+    if with_timeout(DHCP_WAIT, iface.wait_config_v4_up()).await.is_err() {
         // Link-local, as other Dante devices do. The address comes from the
         // unique MAC; we do not probe whether it is taken.
-        let ip = Ipv4Address::new(169, 254, mac[4].clamp(1, 254), mac[5].clamp(1, 254));
+        let ip = Ipv4Addr::new(169, 254, mac[4].clamp(1, 254), mac[5].clamp(1, 254));
         warn!("no DHCP server");
-        stack.set_config_v4(ConfigV4::Static(static_config(Ipv4Cidr::new(ip, 16))));
-        stack.wait_config_up().await;
+        unwrap!(iface.set_dhcpv4(None).ok());
+        unwrap!(iface.add_ip_addr(Ipv4Cidr::new(ip, 16).into()));
     }
-    let net = loop {
-        if let Some(c) = stack.config_v4() {
-            break c;
+    let address = loop {
+        if let Some(a) = net::address(&iface) {
+            break a;
         }
-        stack.wait_config_up().await;
+        iface.wait_config_v4_up().await;
     };
-    let ip = net.address.address();
-    info!("IP address {}", net.address);
+    let ip = address.address();
+    info!("IP address {}", address);
     device.id.ip = ip.octets();
-    device.id.netmask = net.address.netmask().octets();
-    device.id.gateway = net.gateway.map_or([0; 4], |g| g.octets());
-    eth::set_local_ip(ip.octets());
-    // For the switches; the MAC itself accepts all multicast.
-    for g in [mdns::GROUP, [224, 0, 1, 129], info_mcast::INFO_GROUP] {
-        if stack.join_multicast_group(Ipv4Address::from(g)).is_err() {
+    device.id.netmask = address.netmask().octets();
+    device.id.gateway = iface.dhcpv4_lease().and_then(|l| l.router).map_or([0; 4], |g| g.octets());
+    // For the switches; the MAC itself accepts all multicast. PTP joins its own.
+    for g in [mdns::GROUP, info_mcast::INFO_GROUP] {
+        if iface.join_multicast_group(Ipv4Addr::from(g)).is_err() {
             warn!("joining a multicast group failed");
         }
     }
 
     static DEVICE: StaticCell<RefCell<Device>> = StaticCell::new();
     let dev: &'static RefCell<Device> = DEVICE.init(RefCell::new(device));
-    spawner.spawn(unwrap!(ptp::task(stack, mac, rng)));
+    spawner.spawn(unwrap!(ptp::task(stack, iface, clock, mac, u64::from_le_bytes(seed))));
     spawner.spawn(unwrap!(storage::task(store, dev)));
     spawner.spawn(unwrap!(control::servers_task(stack, dev)));
     spawner.spawn(unwrap!(control::info_task(stack, dev)));
@@ -285,10 +289,10 @@ async fn main(spawner: Spawner) -> ! {
     // gives us another one.
     loop {
         Timer::after_secs(1).await;
-        if let Some(c) = stack.config_v4()
-            && c.address.address() != ip
+        if let Some(a) = net::address(&iface)
+            && a.address() != ip
         {
-            warn!("IP address changed to {}: restarting", c.address);
+            warn!("IP address changed to {}: restarting", a);
             Timer::after_millis(100).await;
             cortex_m::peripheral::SCB::sys_reset();
         }

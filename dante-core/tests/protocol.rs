@@ -247,6 +247,43 @@ fn tx_flow_limits_and_expiry() {
     assert_eq!(d.tx_flows.iter().flatten().map(|f| f.dst.port).collect::<Vec<_>>(), [2]);
 }
 
+/// On the 32-bit target, sizes computed from these would overflow and panic.
+#[test]
+fn tx_flow_refuses_absurd_formats() {
+    let mut d = device();
+    for (fpp, bits) in [(16, u32::MAX), (u16::MAX, 32), (u16::MAX, u32::MAX), (0, 24), (16, 0)] {
+        let ch = heapless::Vec::from_slice(&[Some(0); MAX_FLOW_SLOTS]).unwrap();
+        assert_eq!(d.add_tx_flow("h", "f", PEER, ch, fpp, bits, 0), Err(FlowError::BadRequest));
+    }
+}
+
+/// A name that moved to another channel is still valid.
+#[test]
+fn goodbye_only_for_unused_names() {
+    let mut d = device();
+    let old = d.tx_names.clone();
+    assert!(d.rename_tx(1, "X") && d.rename_tx(0, "TX 2"));
+    let mut out = [0; 1024];
+    assert!(mdns::build_goodbye(&d, 0, &old[0], &mut out).is_some());
+    assert_eq!(mdns::build_goodbye(&d, 1, &old[1], &mut out), None);
+}
+
+/// A channel given its own factory name is advertised once, and the factory
+/// name survives the next rename.
+#[test]
+fn factory_name_as_friendly_name() {
+    use mdns::Service::{Factory, Friendly};
+    let mut d = device();
+    let mut out = [0; 1024];
+    assert!(d.rename_tx(0, "01"));
+    let old = d.tx_names[0].clone();
+    assert!(mdns::build_response(&d, Factory(0), 0, &mut out).is_some());
+    assert_eq!(mdns::build_response(&d, Friendly(0), 0, &mut out), None);
+    assert!(d.rename_tx(0, "Mic"));
+    assert_eq!(mdns::build_goodbye(&d, 0, &old, &mut out), None);
+    assert!(mdns::build_response(&d, Friendly(0), 0, &mut out).is_some());
+}
+
 #[test]
 fn settings_round_trip() {
     let mut a = device();

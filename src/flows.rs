@@ -1,6 +1,7 @@
 //! Audio over the network. One task and socket per flow.
 
 use core::cell::RefCell;
+use core::future::pending;
 use core::sync::atomic::Ordering;
 
 use dante_core::audio::{self as media, HEADER_LEN, MAX_PAYLOAD};
@@ -8,8 +9,9 @@ use dante_core::device::{Addr, Device, MAX_RX_FLOWS, MAX_TX_FLOWS};
 use dante_core::SAMPLE_RATE;
 use defmt::unwrap;
 use embassy_futures::select::{Either, Either3, select, select3};
-use embassy_net::udp::{PacketMetadata, UdpSocket};
-use embassy_net::{IpAddress, IpEndpoint, Stack};
+use embassy_net::{Buf, Stack};
+use embassy_net::udp::{UdpMetadata, UdpSocket};
+use embassy_net::wire::{IpAddr, Ipv4Addr, SocketAddr};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Instant, Timer};
@@ -23,12 +25,15 @@ const KEEPALIVE_INTERVAL: Duration = Duration::from_millis(250);
 /// Tells a receive task the port its flow uses.
 pub static RX_PORT: [Signal<CriticalSectionRawMutex, u16>; MAX_RX_FLOWS] = [const { Signal::new() }; MAX_RX_FLOWS];
 
-pub fn endpoint(a: Addr) -> IpEndpoint {
-    IpEndpoint::new(IpAddress::v4(a.ip[0], a.ip[1], a.ip[2], a.ip[3]), a.port)
+/// Sockets used by the tasks here.
+pub const SOCKETS: usize = MAX_TX_FLOWS + MAX_RX_FLOWS;
+
+pub fn endpoint(a: Addr) -> SocketAddr {
+    SocketAddr::from((Ipv4Addr::from(a.ip), a.port))
 }
 
-pub fn addr(e: IpEndpoint) -> Addr {
-    let IpAddress::Ipv4(ip) = e.addr;
+pub fn addr(e: SocketAddr) -> Addr {
+    let IpAddr::V4(ip) = e.addr;
     Addr { ip: ip.octets(), port: e.port }
 }
 
@@ -70,25 +75,20 @@ fn next_packet(dev: &RefCell<Device>, slot: usize, buf: &mut [u8]) -> Result<(us
 
 #[embassy_executor::task(pool_size = MAX_TX_FLOWS)]
 pub async fn tx_task(stack: Stack<'static>, dev: &'static RefCell<Device>, slot: usize) -> ! {
-    let mut rx_meta = [PacketMetadata::EMPTY; 4];
-    let mut rx_buf = [0; 64];
-    let mut tx_meta = [PacketMetadata::EMPTY; 8];
-    let mut tx_buf = [0; 4096];
-    let mut socket = UdpSocket::new(stack, &mut rx_meta, &mut rx_buf, &mut tx_meta, &mut tx_buf);
-    unwrap!(socket.bind(14_300 + slot as u16));
+    let mut socket = unwrap!(UdpSocket::new(stack));
+    unwrap!(socket.bind(14_300 + slot as u16, 0));
     let mut packet = [0; MAX_PAYLOAD];
-    let mut keepalive = [0; 16];
     loop {
         let wait = match next_packet(dev, slot, &mut packet) {
             Ok((len, dst)) => {
-                let _ = socket.send_to(&packet[..len], endpoint(dst)).await;
+                let _ = socket.send_slice(&packet[..len], endpoint(dst)).await;
                 Duration::from_ticks(0)
             }
             Err(wait) => wait,
         };
         // Poll the socket even when there is no time to wait.
-        if let Either::First(Ok((_, from))) = select(socket.recv_from(&mut keepalive), Timer::after(wait)).await {
-            dev.borrow_mut().tx_keepalive(addr(from.endpoint), now_ms());
+        if let Either::First(Ok((_, from))) = select(socket.recv(), Timer::after(wait)).await {
+            dev.borrow_mut().tx_keepalive(addr(from.remote_addr), now_ms());
         }
     }
 }
@@ -98,7 +98,11 @@ fn on_audio(dev: &RefCell<Device>, slot: usize, port: u16, from: Addr, packet: &
     let Some(flow) = dev.rx_flows[slot].as_ref().filter(|f| f.rx_port == port && f.server.ip == from.ip) else {
         return false;
     };
-    let (Some((ts, data)), Some(now)) = (media::parse(packet), audio::media_now()) else {
+    let Some((ts, data)) = media::parse(packet) else { return true };
+    let Some(now) = audio::media_now() else {
+        // Not synchronised yet, so it can not be played. But the flow works:
+        // without this it would be requested again and again.
+        dev.on_media(slot, 0, now_ms());
         return true;
     };
     let now = now as u32;
@@ -114,37 +118,42 @@ fn on_audio(dev: &RefCell<Device>, slot: usize, port: u16, from: Addr, packet: &
     true
 }
 
+/// The next packet. Waits for ever while the socket is not bound.
+async fn receive(socket: &UdpSocket<'_>) -> (Buf, UdpMetadata) {
+    match socket.recv().await {
+        Ok(r) => r,
+        Err(_) => pending().await,
+    }
+}
+
 #[embassy_executor::task(pool_size = MAX_RX_FLOWS)]
 pub async fn rx_task(stack: Stack<'static>, dev: &'static RefCell<Device>, slot: usize) -> ! {
-    let mut rx_meta = [PacketMetadata::EMPTY; 32];
-    let mut rx_buf = [0; 8192];
-    let mut tx_meta = [PacketMetadata::EMPTY; 2];
-    let mut tx_buf = [0; 16];
-    let mut socket = UdpSocket::new(stack, &mut rx_meta, &mut rx_buf, &mut tx_meta, &mut tx_buf);
+    let mut socket = unwrap!(UdpSocket::new(stack));
     let mut port = 0;
     let mut peer: Option<Addr> = None;
     let mut next_keepalive = Instant::now();
     loop {
-        let audio = socket.recv_from_with(|packet, meta| {
-            let from = addr(meta.endpoint);
-            on_audio(dev, slot, port, from, packet).then_some(from)
-        });
-        match select3(RX_PORT[slot].wait(), audio, Timer::at(next_keepalive)).await {
+        match select3(RX_PORT[slot].wait(), receive(&socket), Timer::at(next_keepalive)).await {
             Either3::First(new) => {
                 socket.close();
                 port = new;
                 peer = None;
-                if let Err(e) = socket.bind(port) {
-                    defmt::error!("receive port {}: {:?}", port, e);
+                if let Err(e) = socket.bind(port, 0) {
+                    defmt::error!("receive port {}: {}", port, e);
                 }
             }
-            Either3::Second(from) => peer = from.or(peer),
+            Either3::Second((packet, from)) => {
+                let from = addr(from.remote_addr);
+                if on_audio(dev, slot, port, from, &packet) {
+                    peer = Some(from);
+                }
+            }
             Either3::Third(()) => {
                 next_keepalive = Instant::now() + KEEPALIVE_INTERVAL;
                 let active = dev.borrow().rx_flows[slot].as_ref().is_some_and(|f| f.rx_port == port);
                 if let (Some(peer), true) = (peer, active) {
                     // Not worth waiting for: audio is more urgent.
-                    let send = socket.send_to(&KEEPALIVE, endpoint(peer));
+                    let send = socket.send_slice(&KEEPALIVE, endpoint(peer));
                     let _ = select(send, Timer::after_millis(1)).await;
                 }
             }

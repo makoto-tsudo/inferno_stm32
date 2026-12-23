@@ -13,6 +13,7 @@ use dante_core::device::Device;
 use dante_core::store::{self, RECORD_LEN};
 use defmt::{info, warn};
 use embassy_stm32::pac::FLASH;
+use embassy_stm32::pac::flash::vals::Psize;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Instant, Timer};
@@ -145,14 +146,14 @@ async fn erase(sector: usize) -> Result<(), Error> {
     let bank = FLASH.bank(BANK);
     clear_flags();
     bank.cr().write(|w| {
-        w.set_psize(2);
-        w.set_ser(true);
-        w.set_snb(SECTOR_NUMBERS[sector]);
+        w.set_psize(Psize::Psize32);
+        w.set_per(true);
+        w.set_pnb(SECTOR_NUMBERS[sector]);
     });
-    bank.cr().modify(|w| w.set_start(true));
+    bank.cr().modify(|w| w.set_strt(true));
     cortex_m::asm::dsb();
     let r = finish(Duration::from_secs(5)).await;
-    bank.cr().write(|w| w.set_psize(2));
+    bank.cr().write(|w| w.set_psize(Psize::Psize32));
     r
 }
 
@@ -160,7 +161,7 @@ async fn program(sector: usize, record: u32, data: &Record) -> Result<(), Error>
     let bank = FLASH.bank(BANK);
     clear_flags();
     bank.cr().write(|w| {
-        w.set_psize(2);
+        w.set_psize(Psize::Psize32);
         w.set_pg(true);
     });
     let mut to = (SECTORS[sector] + record * RECORD_LEN as u32) as *mut u32;
@@ -182,7 +183,7 @@ async fn program(sector: usize, record: u32, data: &Record) -> Result<(), Error>
             break;
         }
     }
-    bank.cr().write(|w| w.set_psize(2));
+    bank.cr().write(|w| w.set_psize(Psize::Psize32));
     r
 }
 

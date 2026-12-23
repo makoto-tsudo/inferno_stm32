@@ -17,14 +17,13 @@ use dante_core::audio::{ns_to_samples, peak_code};
 use dante_core::servo::{Servo, fracn};
 use dante_core::{RX_CHANNELS, SAMPLE_RATE, TX_CHANNELS};
 use defmt::{info, warn};
-use embassy_stm32::gpio::{AfType, AnyPin, Flex, OutputType, Pull, Speed};
+use embassy_stm32::gpio::{AfType, Flex, OutputType, Pull, Speed};
 use embassy_stm32::pac::dma::vals::{Dir, Pl, Size};
 use embassy_stm32::pac::sai::vals::*;
 use embassy_stm32::pac::{DMA1, DMAMUX1, RCC, SAI1};
-use embassy_stm32::Peri;
 use embassy_time::{Instant, Timer};
 
-use crate::{eth, ptp};
+use crate::ptp;
 
 /// Frames in each buffer (85 ms).
 pub const FRAMES: usize = 4096;
@@ -67,7 +66,7 @@ static POSITION: Mutex<Cell<Position>> = Mutex::new(Cell::new(Position { wire: 0
 fn snapshot() -> (Position, bool, u64) {
     critical_section::with(|cs| {
         let left = DMA1.st(CAPT).ndtr().read().ndt() as usize;
-        let ns = eth::clock::now();
+        let ns = ptp::now_ns();
         let word = (WORDS - left) % WORDS;
         let cell = POSITION.borrow(cs);
         let mut p = cell.get();
@@ -162,11 +161,11 @@ fn peak(i: usize, sample: u32) {
 /// SAI1 pins, all alternate function 6.
 pub struct Pins {
     /// PE5, PE4, PE6
-    pub sck: Peri<'static, AnyPin>,
-    pub fs: Peri<'static, AnyPin>,
-    pub sd_out: Peri<'static, AnyPin>,
+    pub sck: Flex<'static>,
+    pub fs: Flex<'static>,
+    pub sd_out: Flex<'static>,
     /// PE3
-    pub sd_in: Peri<'static, AnyPin>,
+    pub sd_in: Flex<'static>,
 }
 
 fn set_pll(ppm: f64) {
@@ -185,12 +184,11 @@ fn set_pll(ppm: f64) {
 
 /// Set up SAI1 and start. PLL3_P must be selected as its clock.
 pub fn init(pins: Pins) {
-    for p in [pins.sck, pins.fs, pins.sd_out] {
-        let mut p = Flex::new(p);
+    for mut p in [pins.sck, pins.fs, pins.sd_out] {
         p.set_as_af_unchecked(6, AfType::output(OutputType::PushPull, Speed::Medium));
         core::mem::forget(p); // dropping it would disconnect the pin
     }
-    let mut p = Flex::new(pins.sd_in);
+    let mut p = pins.sd_in;
     p.set_as_af_unchecked(6, AfType::input(Pull::Down)); // silence if not connected
     core::mem::forget(p);
 
@@ -229,8 +227,8 @@ fn start() {
     fence(Ordering::SeqCst);
 
     for (n, request, buffer, dir) in [
-        (PLAY, DMAREQ_SAI1_A, &PLAYBACK, Dir::MEMORY_TO_PERIPHERAL),
-        (CAPT, DMAREQ_SAI1_B, &CAPTURE, Dir::PERIPHERAL_TO_MEMORY),
+        (PLAY, DMAREQ_SAI1_A, &PLAYBACK, Dir::MemoryToPeripheral),
+        (CAPT, DMAREQ_SAI1_B, &CAPTURE, Dir::PeripheralToMemory),
     ] {
         let st = DMA1.st(n);
         DMA1.ifcr(0).write(|w| {
@@ -248,15 +246,15 @@ fn start() {
             w.set_dir(dir);
             w.set_circ(true);
             w.set_minc(true);
-            w.set_psize(Size::BITS32);
-            w.set_msize(Size::BITS32);
-            w.set_pl(Pl::VERY_HIGH);
+            w.set_psize(Size::Bits32);
+            w.set_msize(Size::Bits32);
+            w.set_pl(Pl::VeryHigh);
         });
         st.cr().modify(|w| w.set_en(true));
     }
 
     for (n, mode, sync) in
-        [(PLAY, Mode::MASTER_TX, Syncen::ASYNCHRONOUS), (CAPT, Mode::SLAVE_RX, Syncen::INTERNAL)]
+        [(PLAY, Mode::MasterTx, Syncen::Asynchronous), (CAPT, Mode::SlaveRx, Syncen::Internal)]
     {
         let ch = SAI1.ch(n);
         ch.cr2().write(|w| w.set_fflush(true));
@@ -271,29 +269,29 @@ fn start() {
         ch.cr1().write(|w| {
             w.set_mode(mode);
             w.set_syncen(sync);
-            w.set_prtcfg(Prtcfg::FREE);
-            w.set_ds(Ds::BIT32);
-            w.set_ckstr(Ckstr::RISING_EDGE);
-            w.set_mckdiv(Mckdiv::DIV4); // 49.152 MHz / 4 = 256 * 48 kHz
+            w.set_prtcfg(Prtcfg::Free);
+            w.set_ds(Ds::Bit32);
+            w.set_ckstr(Ckstr::RisingEdge);
+            w.set_mckdiv(Mckdiv::Div4); // 49.152 MHz / 4 = 256 * 48 kHz
         });
-        ch.cr2().write(|w| w.set_fth(if n == PLAY { Fth::QUARTER2 } else { Fth::EMPTY }));
+        ch.cr2().write(|w| w.set_fth(if n == PLAY { Fth::Quarter2 } else { Fth::Empty }));
         ch.frcr().write(|w| {
             w.set_frl(63);
             w.set_fsall(31);
             w.set_fsdef(true);
-            w.set_fspol(Fspol::FALLING_EDGE);
-            w.set_fsoff(Fsoff::BEFORE_FIRST);
+            w.set_fspol(Fspol::FallingEdge);
+            w.set_fsoff(Fsoff::BeforeFirst);
         });
         ch.slotr().write(|w| {
             w.set_nbslot(1);
-            w.set_slotsz(Slotsz::BIT32);
-            w.set_sloten(Sloten::from_bits(0b11));
+            w.set_slotsz(Slotsz::Bit32);
+            w.set_sloten(0b11);
         });
         ch.cr1().modify(|w| w.set_dmaen(true));
     }
     // The transmitter needs data before it starts.
     let t = Instant::now();
-    while SAI1.ch(PLAY).sr().read().flvl() == Flvl::EMPTY {
+    while SAI1.ch(PLAY).sr().read().flvl() == Flvl::Empty {
         if t.elapsed().as_millis() > 10 {
             warn!("SAI: no data from DMA");
             break;
@@ -309,7 +307,7 @@ fn start() {
 fn failed() -> bool {
     [PLAY, CAPT].iter().any(|&n| {
         let s = SAI1.ch(n).sr().read();
-        s.ovrudr() || s.wckcfg() == Wckcfg::WRONG || !DMA1.st(n).cr().read().en()
+        s.ovrudr() || s.wckcfg() || !DMA1.st(n).cr().read().en()
     })
 }
 

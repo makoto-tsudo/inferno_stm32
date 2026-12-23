@@ -459,13 +459,13 @@ impl Device {
         bits: u32,
         now: u32,
     ) -> Result<FlowHandle, FlowError> {
-        let size = HEADER_LEN + fpp as usize * channels.len() * (bits as usize / 8);
+        // The size comes last: with unchecked values it could overflow.
         let ok = matches!(bits, 16 | 24 | 32)
             && (FPP_MIN..=FPP_LIMIT).contains(&fpp)
             && !channels.is_empty()
             && channels.iter().flatten().all(|c| (*c as usize) < TX_CHANNELS)
-            && size <= MAX_PAYLOAD
-            && dst.port != 0;
+            && dst.port != 0
+            && HEADER_LEN + fpp as usize * channels.len() * (bits as usize / 8) <= MAX_PAYLOAD;
         if !ok {
             return Err(FlowError::BadRequest);
         }

@@ -51,7 +51,7 @@ Nucleo の PE3〜PE6 は Zio コネクタ CN9 にあるはずですが、ピン�
 
 ## ビルドと書き込み
 
-隣に [statime のフォーク](https://github.com/makoto-tsudo/statime)（`feature/ptpv1-master` ブランチ）が必要です（`../statime`）。
+PTP には [statime のフォーク](https://github.com/makoto-tsudo/statime)（`feature/ptpv1-master` ブランチ）の `statime-stm32h7` を使います。`Cargo.toml` で特定のリビジョンに固定してあり、ビルド時に自動で取得されます。
 
 ```powershell
 cargo test-core
@@ -61,7 +61,7 @@ cargo test-core
 cargo run --release
 ```
 
-`cargo run` は probe-rs で書き込み、ログを表示します。IP アドレスは DHCP で取得し、10 秒応答がなければ 169.254.x.y になります。固定するときはビルド時に指定します。
+`cargo run` は probe-rs で書き込み、ログを表示します。IP アドレスは DHCP で取得し、35 秒応答がなければ 169.254.x.y になります。固定するときはビルド時に指定します。
 
 ```powershell
 $env:INFERNO_IP = "192.168.1.50/24"; cargo run --release
@@ -109,8 +109,8 @@ arecord -D hw:CARD=stm32,DEV=1 -c 2 -r 48000 -f S32_LE test.wav
 | 場所 | 内容 |
 |---|---|
 | `dante-core/` | ハードウェアに依存しない部分: ARC、CMC、フロー制御、mDNS、情報通知、音声パケット、サーボ、保存形式 |
-| `src/eth.rs` | PTP タイムスタンプ付き Ethernet ドライバ。PTP パケットは IP スタックを通さない |
-| `src/ptp.rs` | statime による PTPv1（スレーブ、マスター） |
+| `src/net.rs` | Ethernet と IP スタックの準備 |
+| `src/ptp.rs` | `statime-stm32h7` による PTPv1（スレーブ、マスター）の設定と、同期状態の判定 |
 | `src/audio.rs` | SAI1 と DMA、PLL3 の微調整、メディアクロック |
 | `src/flows.rs` | 音声の送受信 |
 | `src/control.rs` | Dante Controller などへの応答、mDNS、ルーティングの実行 |
@@ -118,8 +118,8 @@ arecord -D hw:CARD=stm32,DEV=1 -c 2 -r 48000 -f S32_LE test.wav
 
 I2S の DMA バッファ（各方向 4096 フレーム）がそのままジッタバッファです。受信した音は、タイムスタンプに受信レイテンシを足した時刻の位置へ直接書き込みます。レイテンシは 10 ms（`dante-core/src/device.rs` の `LATENCY_NS`）で、送信側がそれより長い値を求めればその値になります。
 
-Ethernet ドライバを自前にしたのは、使用中の embassy-stm32 0.6.0 に PTP がないためです。embassy の開発版には PTP が入ったので、リリースされたら置き換えられます。
+embassy の PTP 対応はまだリリースされていないので、開発版の特定のリビジョンを使っています。`statime-stm32h7` と同じリビジョンでなければならないため、更新するときは `Cargo.toml` の `statime-stm32h7` とすべての embassy を一緒に変えてください。
 
 ## ライセンス
 
-Inferno と同じ GPL-3.0-or-later または AGPL-3.0-or-later です（`LICENSE`）。`dante-core` のパケット形式は Inferno（Copyright (C) 2023-2025 Teodor Woźniak）からの移植です。`src/eth.rs` は embassy-stm32（MIT または Apache-2.0）のドライバを基にしています。
+Inferno と同じ GPL-3.0-or-later または AGPL-3.0-or-later です（`LICENSE`）。`dante-core` のパケット形式は Inferno（Copyright (C) 2023-2025 Teodor Woźniak）からの移植です。

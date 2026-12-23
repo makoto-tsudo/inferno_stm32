@@ -220,14 +220,24 @@ fn txt(w: &mut Writer, args: core::fmt::Arguments) {
 }
 
 /// The response that advertises `service`. `id` is 0 except in a reply to a
-/// plain DNS client.
+/// plain DNS client. None if there is nothing to add: the user gave a channel
+/// its factory name, which is advertised anyway.
 pub fn build_response(dev: &Device, service: Service, id: u16, out: &mut [u8]) -> Option<usize> {
+    if let Service::Friendly(c) = service
+        && dev.tx_names[c] == factory_channel_name(c)
+    {
+        return None;
+    }
     let ttl = if service == Service::Arc { 4500 } else { HOST_TTL };
     build(dev, service, &service.instance(dev), ttl, id, out)
 }
 
-/// Withdraw a channel name that is no longer valid.
+/// Withdraw a channel name that is no longer valid. None if it still is:
+/// another channel has it now, or it is the factory name.
 pub fn build_goodbye(dev: &Device, ch: usize, old_name: &Name, out: &mut [u8]) -> Option<usize> {
+    if *old_name == factory_channel_name(ch) || dev.tx_names.iter().any(|n| n.eq_ignore_ascii_case(old_name)) {
+        return None;
+    }
     let instance = channel_label(old_name, &dev.id.friendly_host);
     build(dev, Service::Friendly(ch), &instance, 0, 0, out)
 }
