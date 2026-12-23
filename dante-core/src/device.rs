@@ -439,6 +439,10 @@ impl Device {
     pub fn on_media(&mut self, slot: usize, latency: i32, now: u32) {
         let Some(f) = self.rx_flows[slot].as_mut() else { return };
         f.last_packet = Some(now);
+        // Keep the start in the past: `reached` looks back 24 days at most.
+        if reached(now, f.started.wrapping_add(RX_START_MS)) {
+            f.started = now.wrapping_sub(RX_START_MS);
+        }
         f.peak_latency = f.peak_latency.max(latency.max(0) as u32);
         let map = f.map;
         for ch in (0..RX_CHANNELS).filter(|c| map[*c].is_some()) {

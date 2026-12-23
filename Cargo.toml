@@ -22,7 +22,7 @@ heapless = { version = "0.9", default-features = false }
 [dependencies]
 dante-core = { path = "dante-core" }
 # PTPv1 (branch feature/ptpv1-master). Brings statime itself.
-statime-stm32h7 = { git = "https://github.com/makoto-tsudo/statime", rev = "9a64f337fc7d8a9d0f3169b133e5ea5e1b1b5eee" }
+statime-stm32h7 = { git = "https://github.com/makoto-tsudo/statime", rev = "d8851369429b0750836b38751c6075c53273f20b" }
 
 # PTP support is not in a release of embassy yet. The revision has to be the
 # one statime-stm32h7 uses, for all embassy crates.

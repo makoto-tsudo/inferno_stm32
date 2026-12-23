@@ -208,6 +208,27 @@ fn silent_flow_is_requested_again() {
     assert_eq!(d.poll(6_100), Some(Action::Query(0)));
 }
 
+/// The millisecond clock wraps after 49.7 days, and comparisons reach half of
+/// that. A lost flow has to be noticed however long it was running.
+#[test]
+fn silent_flow_is_noticed_after_weeks() {
+    const DAY: u64 = 86_400_000;
+    for days in [1, 25, 49, 50, 75] {
+        let mut d = device();
+        d.subscribe(0, "a", "b");
+        d.on_answer(0, Some(PEER), Some(INFO), 0);
+        assert_eq!(d.poll(0), Some(Action::Request(0)));
+        d.on_flow_reply(0, Ok([1; 6]), 0);
+        for t in (0..=days * DAY).step_by(1_000) {
+            d.on_media(0, 0, t as u32);
+        }
+        let end = (days * DAY) as u32;
+        assert_eq!(d.poll(end.wrapping_add(1_900)), None, "{days} days");
+        let stop = Some(Action::Stop { server: PEER, handle: [1; 6] });
+        assert_eq!(d.poll(end.wrapping_add(2_100)), stop, "{days} days");
+    }
+}
+
 #[test]
 fn refused_flow_is_retried_later() {
     let mut d = device();
