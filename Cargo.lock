@@ -890,7 +890,7 @@ dependencies = [
 [[package]]
 name = "statime"
 version = "0.5.0"
-source = "git+https://github.com/makoto-tsudo/statime?rev=073d0fe2ad523bce8760d850b8c3abb6b908115f#073d0fe2ad523bce8760d850b8c3abb6b908115f"
+source = "git+https://github.com/makoto-tsudo/statime?rev=9a64f337fc7d8a9d0f3169b133e5ea5e1b1b5eee#9a64f337fc7d8a9d0f3169b133e5ea5e1b1b5eee"
 dependencies = [
  "arrayvec",
  "az",
@@ -903,7 +903,7 @@ dependencies = [
 [[package]]
 name = "statime-stm32h7"
 version = "0.1.0"
-source = "git+https://github.com/makoto-tsudo/statime?rev=073d0fe2ad523bce8760d850b8c3abb6b908115f#073d0fe2ad523bce8760d850b8c3abb6b908115f"
+source = "git+https://github.com/makoto-tsudo/statime?rev=9a64f337fc7d8a9d0f3169b133e5ea5e1b1b5eee#9a64f337fc7d8a9d0f3169b133e5ea5e1b1b5eee"
 dependencies = [
  "critical-section",
  "embassy-futures",
